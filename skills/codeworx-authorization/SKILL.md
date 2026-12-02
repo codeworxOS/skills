@@ -1,5 +1,5 @@
 ---
-name: codeworx-authrorization
+name: codeworx-authorization
 description: Use the Codeworx.Authorization NuGet packages to add right-based authorization to an ASP.NET Core application. Use when defining rights/right sets, wiring up EF Core right storage and sync, implementing IAuthorizationUserInformation, registering the DI services, protecting controllers or Codeworx.Rest contracts with operation permissions, checking rights programmatically, or setting up remote right validation in a microservice landscape.
 ---
 
