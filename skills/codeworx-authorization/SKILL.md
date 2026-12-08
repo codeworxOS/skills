@@ -1,6 +1,6 @@
 ---
 name: codeworx-authorization
-description: Use the Codeworx.Authorization NuGet packages to add right-based authorization to an ASP.NET Core application. Use when defining rights/right sets, wiring up EF Core right storage and sync, implementing IAuthorizationUserInformation, registering the DI services, protecting controllers or Codeworx.Rest contracts with operation permissions, checking rights programmatically, or setting up remote right validation in a microservice landscape.
+description: Use the Codeworx.Authorization NuGet packages to add right-based authorization to an ASP.NET Core application, or the @codeworxos/authorization npm packages in React/Angular frontends. Use when defining rights/right sets, wiring up EF Core right storage and sync, implementing IAuthorizationUserInformation, registering the DI services, protecting controllers or Codeworx.Rest contracts with operation permissions, checking rights programmatically, setting up remote right validation in a microservice landscape, or validating rights from a TypeScript frontend (React hooks / Angular directive, custom validation providers, configurable service targets).
 ---
 
 # Using Codeworx.Authorization in an application
@@ -315,4 +315,210 @@ Usage: `await validator.HasTenantRightAsync(currentTenantId, SampleTenantRights.
 ## Reference implementation
 
 The repository's test project (`test/Codeworx.Authorization.Test` in the source repo) is a complete working example: `TestServerFactory` shows full DI wiring and seeding, `TestDbContext` the model configuration, `TestUserInformation` a user-info implementation, and `TestSimpleRightValidationService` the service subclass.
+
+# Frontend (TypeScript / React / Angular)
+
+The Nx workspace under `frontend/` in the source repo ships three npm packages (scope `@codeworxos`) that bring the same provider-based validation model to the browser. **User context stays in the backend** — the client only posts validation items to configurable service targets; results are cached client-side.
+
+| Package | Purpose | Versioning |
+|---|---|---|
+| `@codeworxos/authorization` | Framework-agnostic `PermissionValidator`, `ValidationItem`, abstract `ValidationProvider`, `SimpleRightValidationProvider` (calls `ISimpleRightValidationService`), `PermissionCache`, `hasRight`/`hasRights` helpers | Aligned with the NuGet `Codeworx.Authorization` version |
+| `@codeworxos/authorization-react` | React bindings: `AuthorizationProvider`, hooks, `<RequirePermission>` | major.minor follows the supported React version, hotfix follows the core package |
+| `@codeworxos/authorization-angular` | Angular bindings: DI setup + `*cwHasPermission` directive | major.minor follows the supported Angular version, hotfix follows the core package |
+
+Prereleases are published under the `next` dist-tag (`npm i @codeworxos/authorization@next`).
+
+## Registration
+
+### Angular
+
+```ts
+import { provideHttpClient } from '@angular/common/http';
+import { provideCodeworxAuthorization, provideSimpleRightValidation } from '@codeworxos/authorization-angular';
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideHttpClient(),                    // required — validation goes through HttpClient (interceptors apply)
+    provideCodeworxAuthorization(),         // PermissionValidator in DI; options: { cache?, options? }
+    provideSimpleRightValidation(),         // default target: api/authorization/simpleright
+    // provideSimpleRightValidation('https://api.example.com/rights'),
+  ],
+};
+```
+
+### React
+
+```tsx
+import { AuthorizationProvider } from '@codeworxos/authorization-react';
+import { SimpleRightValidationProvider } from '@codeworxos/authorization';
+
+// zero-config: defaults to SimpleRightValidationProvider on api/authorization/simpleright
+<AuthorizationProvider>
+  <App />
+</AuthorizationProvider>
+
+// or configured
+<AuthorizationProvider
+  providers={[new SimpleRightValidationProvider({ serviceUrl: 'https://api.example.com/rights' })]}
+>
+  <App />
+</AuthorizationProvider>
+```
+
+## Usage
+
+### Angular
+
+```ts
+import { HasPermissionDirective } from '@codeworxos/authorization-angular';
+
+@Component({
+  imports: [HasPermissionDirective],
+  template: `
+    <button *cwHasPermission="2">Write</button>          <!-- plain right key -->
+    <button *cwHasPermission="deleteItem">Delete</button> <!-- ValidationItem -->
+  `,
+})
+export class SampleComponent {
+  deleteItem = new RightValidationItem(3);
+}
+```
+
+Imperative checks use the shared helpers with the injected validator:
+
+```ts
+import { hasRight, hasRights, PermissionValidator } from '@codeworxos/authorization';
+
+private validator = inject(PermissionValidator);
+const canWrite = await hasRight(this.validator, 2);
+const [read, write] = await hasRights(this.validator, 1, 2);
+```
+
+### React
+
+```tsx
+import { RequirePermission, useHasRight, useRights } from '@codeworxos/authorization-react';
+
+export function Toolbar() {
+  const canDelete = useHasRight(3);                    // single right
+  const { results, loading } = useRights(1, 2);        // multiple rights
+
+  return (
+    <>
+      <RequirePermission item={2} fallback={<span>Read-only</span>}>
+        <button>Write</button>
+      </RequirePermission>
+      {canDelete && <button>Delete</button>}
+    </>
+  );
+}
+```
+
+`hasRight`/`hasRights` (and their hook equivalents) honor the automation context: after `enableAutomationContext()` they return `true` without calling the backend.
+
+## Extending with context-specific validation (frontend)
+
+Mirrors the .NET pipeline: one `ValidationItem` subclass + one `ValidationProvider` subclass per context. Example: project-scoped rights against `api/authorization/projectright`.
+
+### 1. ValidationItem — context goes into the cache key
+
+```ts
+import { ValidationItem } from '@codeworxos/authorization';
+
+export class ProjectRightValidationItem extends ValidationItem {
+  public constructor(right: number, public readonly projectId: string) {
+    super(right);
+  }
+
+  public getCacheKey(): string {
+    return `project_${this.projectId}_right_${this.right}`;
+  }
+}
+```
+
+### 2. Provider — extend the abstract base class
+
+`ValidationProvider` is an abstract class; cache (de)serialization defaults to JSON for plain `ValidationResponse` objects — override only for richer responses. Only `canHandle` and `validate` are required:
+
+```ts
+import { ValidationProvider, ValidationResponse, fetchTransport, type HttpTransport, type ValidationItem } from '@codeworxos/authorization';
+
+export class ProjectRightValidationProvider extends ValidationProvider {
+  public constructor(
+    private readonly serviceUrl = 'api/authorization/projectright',
+    private readonly transport: HttpTransport = fetchTransport,  // injectable for framework HTTP pipelines
+  ) {
+    super();
+  }
+
+  public canHandle(item: ValidationItem): boolean {
+    return item instanceof ProjectRightValidationItem;
+  }
+
+  public async validate(items: ValidationItem[]): Promise<ValidationResponse[]> {
+    const requests = items.map((i) => ({
+      right: i.right,
+      projectId: (i as ProjectRightValidationItem).projectId,
+    }));
+    const result = (await this.transport(this.serviceUrl, requests)) as ({ hasPermission?: boolean } | null)[];
+    return items.map((_, i) => new ValidationResponse(result?.[i]?.hasPermission ?? false));
+  }
+}
+```
+
+### 3. Register
+
+Angular — via the `VALIDATION_PROVIDERS` multi token, using `HttpClient` so interceptors apply:
+
+```ts
+{
+  provide: VALIDATION_PROVIDERS,
+  multi: true,
+  useFactory: (http: HttpClient) =>
+    new ProjectRightValidationProvider(
+      'api/authorization/projectright',
+      (url, body) => firstValueFrom(http.post(url, body)),
+    ),
+  deps: [HttpClient],
+}
+```
+
+React:
+
+```tsx
+<AuthorizationProvider
+  providers={[
+    new SimpleRightValidationProvider(),
+    new ProjectRightValidationProvider('api/authorization/projectright'),
+  ]}
+>
+```
+
+### 4. Convenience helpers (optional)
+
+```ts
+export async function hasProjectRight(validator: PermissionValidator, projectId: string, right: number) {
+  if (isAutomation()) return true;
+  const [r] = await validator.hasPermission([new ProjectRightValidationItem(right, projectId)]);
+  return r.hasPermission;
+}
+
+// React hook
+export function useHasProjectRight(projectId: string, right: number): boolean {
+  const validator = usePermissionValidator();
+  const [has, setHas] = useState(false);
+  useEffect(() => {
+    hasProjectRight(validator, projectId, right).then(setHas);
+  }, [validator, projectId, right]);
+  return has;
+}
+```
+
+Usage: `<button *cwHasPermission="new ProjectRightValidationItem(2, projectId)">` in Angular, `useHasProjectRight(projectId, 2)` in React.
+
+### Notes
+
+- The `PermissionValidator` routes each item to providers via `canHandle` and caches per `getCacheKey()` — include **every** context dimension in the cache key, otherwise results leak across tenants/projects.
+- Cache defaults to `InMemoryPermissionCache`; inject your own `PermissionCache` (sessionStorage, IndexedDB, ...) via `provideCodeworxAuthorization({ cache })` / `<AuthorizationProvider cache={...}>`. Call `cache.clear()` on logout/user switch.
+- The `HttpTransport` abstraction keeps the core framework-free; the Angular helper wires `HttpClient`, everything else defaults to `fetch`.
 
