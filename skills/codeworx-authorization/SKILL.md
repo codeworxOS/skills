@@ -1,6 +1,6 @@
 ---
 name: codeworx-authorization
-description: Use the Codeworx.Authorization NuGet packages to add right-based authorization to an ASP.NET Core application, or the @codeworxos/authorization npm packages in React/Angular frontends. Use when defining rights/right sets, wiring up EF Core right storage and sync, implementing IAuthorizationUserInformation, registering the DI services, protecting controllers or Codeworx.Rest contracts with operation permissions, checking rights programmatically, setting up remote right validation in a microservice landscape, or validating rights from a TypeScript frontend (React hooks / Angular directive, custom validation providers, configurable service targets).
+description: Use the Codeworx.Authorization NuGet packages to add right-based authorization to an ASP.NET Core application, or the @codewx/authorization npm packages in React/Angular frontends. Use when defining rights/right sets, wiring up EF Core right storage and sync, implementing IAuthorizationUserInformation, registering the DI services, protecting controllers or Codeworx.Rest contracts with operation permissions, checking rights programmatically, setting up remote right validation in a microservice landscape, or validating rights from a TypeScript frontend (React hooks / Angular directive, custom validation providers, configurable service targets).
 ---
 
 # Using Codeworx.Authorization in an application
@@ -11,7 +11,7 @@ Right-based authorization for ASP.NET Core: rights are integer keys grouped into
 
 | Package | When you need it |
 |---|---|
-| `Codeworx.Authorization.AspNetCore` | For plain ASP.NET Core MVC apps — enforces `[OperationPermissionRequirement]` on controllers via `AddOperationPermissionHandler()`. |
+| `Codeworx.Authorization.AspNetCore` | For plain ASP.NET Core MVC apps — enforces `[AuthorizeOperationPermission]` on controllers via `AddOperationPermissionHandler()`. |
 | `Codeworx.Authorization.AspNetCore.Rest` | Additionally, when using Codeworx.Rest contracts — registers the metadata provider that maps `[OperationPermission]` on contracts/controllers to authorization requirements via `AddOperationPermissionRestSupport()`. |
 | `Codeworx.Authorization.EntityFrameworkCore` | When storing rights/right sets/assignments in your own EF Core `DbContext`. **Package major version matches your EF Core major (8/9/10)** — install the version aligned with the `Microsoft.EntityFrameworkCore` version your app uses. |
 | `Codeworx.Authorization.Service` | Base class `SimpleRightValidationService<TRightHolder>` for the validation service that checks rights against EF Core assignments. |
@@ -26,19 +26,20 @@ Right-based authorization for ASP.NET Core: rights are integer keys grouped into
 Rights are `public const int` fields on a container class. `[DefaultRightSet]` declares which right sets a right belongs to by default (repeatable, on class and fields; nested public classes are picked up too):
 
 ```csharp
-[DefaultRightSet("Everyone")]
+[DefaultRightSet("Admin")] // class-level set contains ALL rights of the container
 public class SampleRights
 {
-    [DefaultRightSet("Reader", "Writer", "Admin")]
+    [DefaultRightSet("Reader", "Writer")]
     public const int Read = 1;
 
-    [DefaultRightSet("Writer", "Admin")]
+    [DefaultRightSet("Writer")]
     public const int Write = 2;
 
-    [DefaultRightSet("Admin")]
-    public const int Delete = 3;
+    public const int Delete = 3; // Admin via class level only
 }
 ```
+
+A class-level `[DefaultRightSet]` applies to every right in the container, so it is effectively an all-rights/admin set — don't repeat it on individual fields.
 
 Right keys must be unique integers across all containers you sync — they are the database identity of a right. Stored labels are `{ContainerName}_{FieldName}`. Optionally mark a container with `[RightUsage(AuthorizationConstants.RightUsage.Simple)]` (1 is the default).
 
@@ -97,7 +98,7 @@ services.AddHttpContextAccessor();               // required by the authorizatio
 services.AddAuthorization();
 services.AddDistributedMemoryCache();            // or any real IDistributedCache
 services.AddCodeworxAuthorization();             // IPermissionValidator + SimpleRightValidationProvider
-services.AddOperationPermissionHandler();        // ASP.NET Core enforcement ([OperationPermissionRequirement])
+services.AddOperationPermissionHandler();        // ASP.NET Core enforcement ([AuthorizeOperationPermission])
 services.AddOperationPermissionRestSupport();    // additionally for Codeworx.Rest ([OperationPermission])
 services.AddScoped<IAuthorizationUserInformation, MyUserInformation>();
 
@@ -120,11 +121,11 @@ Note: `SimpleRightValidationService<TRightHolder>` injects the **base** `DbConte
 
 ### 7. Protect endpoints
 
-On MVC controllers, use `[OperationPermissionRequirement]` (an `AuthorizeAttribute`; when multiple rights are given, **all** are required):
+On MVC controllers, use `[AuthorizeOperationPermission]` (an `AuthorizeAttribute`; when multiple rights are given, **all** are required):
 
 ```csharp
 [HttpGet("write")]
-[OperationPermissionRequirement(SampleRights.Write)]
+[AuthorizeOperationPermission(SampleRights.Write)]
 public IActionResult Write() => Ok();
 ```
 
@@ -322,11 +323,11 @@ The Nx workspace under `frontend/` in the source repo ships three npm packages (
 
 | Package | Purpose | Versioning |
 |---|---|---|
-| `@codeworxos/authorization` | Framework-agnostic `PermissionValidator`, `ValidationItem`, abstract `ValidationProvider`, `SimpleRightValidationProvider` (calls `ISimpleRightValidationService`), `PermissionCache`, `hasRight`/`hasRights` helpers | Aligned with the NuGet `Codeworx.Authorization` version |
-| `@codeworxos/authorization-react` | React bindings: `AuthorizationProvider`, hooks, `<RequirePermission>` | major.minor follows the supported React version, hotfix follows the core package |
-| `@codeworxos/authorization-angular` | Angular bindings: DI setup + `*cwHasPermission` directive | major.minor follows the supported Angular version, hotfix follows the core package |
+| `@codewx/authorization` | Framework-agnostic `PermissionValidator`, `ValidationItem`, abstract `ValidationProvider`, `SimpleRightValidationProvider` (calls `ISimpleRightValidationService`), `PermissionCache`, `hasRight`/`hasRights` helpers | Aligned with the NuGet `Codeworx.Authorization` version |
+| `@codewx/authorization-react` | React bindings: `AuthorizationProvider`, hooks, `<RequirePermission>` | major.minor follows the supported React version, hotfix follows the core package |
+| `@codewx/authorization-angular` | Angular bindings: DI setup + `*cwHasPermission` directive | major.minor follows the supported Angular version, hotfix follows the core package |
 
-Prereleases are published under the `next` dist-tag (`npm i @codeworxos/authorization@next`).
+Prereleases are published under the `next` dist-tag (`npm i @codewx/authorization@next`).
 
 ## Registration
 
@@ -334,7 +335,7 @@ Prereleases are published under the `next` dist-tag (`npm i @codeworxos/authoriz
 
 ```ts
 import { provideHttpClient } from '@angular/common/http';
-import { provideCodeworxAuthorization, provideSimpleRightValidation } from '@codeworxos/authorization-angular';
+import { provideCodeworxAuthorization, provideSimpleRightValidation } from '@codewx/authorization-angular';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -349,8 +350,8 @@ export const appConfig: ApplicationConfig = {
 ### React
 
 ```tsx
-import { AuthorizationProvider } from '@codeworxos/authorization-react';
-import { SimpleRightValidationProvider } from '@codeworxos/authorization';
+import { AuthorizationProvider } from '@codewx/authorization-react';
+import { SimpleRightValidationProvider } from '@codewx/authorization';
 
 // zero-config: defaults to SimpleRightValidationProvider on api/authorization/simpleright
 <AuthorizationProvider>
@@ -370,7 +371,7 @@ import { SimpleRightValidationProvider } from '@codeworxos/authorization';
 ### Angular
 
 ```ts
-import { HasPermissionDirective } from '@codeworxos/authorization-angular';
+import { HasPermissionDirective } from '@codewx/authorization-angular';
 
 @Component({
   imports: [HasPermissionDirective],
@@ -387,7 +388,7 @@ export class SampleComponent {
 Imperative checks use the shared helpers with the injected validator:
 
 ```ts
-import { hasRight, hasRights, PermissionValidator } from '@codeworxos/authorization';
+import { hasRight, hasRights, PermissionValidator } from '@codewx/authorization';
 
 private validator = inject(PermissionValidator);
 const canWrite = await hasRight(this.validator, 2);
@@ -397,7 +398,7 @@ const [read, write] = await hasRights(this.validator, 1, 2);
 ### React
 
 ```tsx
-import { RequirePermission, useHasRight, useRights } from '@codeworxos/authorization-react';
+import { RequirePermission, useHasRight, useRights } from '@codewx/authorization-react';
 
 export function Toolbar() {
   const canDelete = useHasRight(3);                    // single right
@@ -423,7 +424,7 @@ Mirrors the .NET pipeline: one `ValidationItem` subclass + one `ValidationProvid
 ### 1. ValidationItem — context goes into the cache key
 
 ```ts
-import { ValidationItem } from '@codeworxos/authorization';
+import { ValidationItem } from '@codewx/authorization';
 
 export class ProjectRightValidationItem extends ValidationItem {
   public constructor(right: number, public readonly projectId: string) {
@@ -441,7 +442,7 @@ export class ProjectRightValidationItem extends ValidationItem {
 `ValidationProvider` is an abstract class; cache (de)serialization defaults to JSON for plain `ValidationResponse` objects — override only for richer responses. Only `canHandle` and `validate` are required:
 
 ```ts
-import { ValidationProvider, ValidationResponse, fetchTransport, type HttpTransport, type ValidationItem } from '@codeworxos/authorization';
+import { ValidationProvider, ValidationResponse, fetchTransport, type HttpTransport, type ValidationItem } from '@codewx/authorization';
 
 export class ProjectRightValidationProvider extends ValidationProvider {
   public constructor(
@@ -522,3 +523,17 @@ Usage: `<button *cwHasPermission="new ProjectRightValidationItem(2, projectId)">
 - Cache defaults to `InMemoryPermissionCache`; inject your own `PermissionCache` (sessionStorage, IndexedDB, ...) via `provideCodeworxAuthorization({ cache })` / `<AuthorizationProvider cache={...}>`. Call `cache.clear()` on logout/user switch.
 - The `HttpTransport` abstraction keeps the core framework-free; the Angular helper wires `HttpClient`, everything else defaults to `fetch`.
 
+
+# Testing frontend permission flows end to end
+
+The source repo contains a complete Playwright e2e setup (`frontend/apps/*-sample` + `test/Codeworx.Authorization.PlaywrightHost`) worth copying when testing UI permission checks:
+
+- **Test host**: a minimal ASP.NET Core app hosting `ISimpleRightValidationService` via Codeworx.Rest.AspNetCore. Points that matter:
+  - **In-memory SQLite with shared cache** (`DataSource=<name>;Mode=Memory;Cache=Shared`) plus one anchor connection held open — a single shared `SqliteConnection` fails under concurrent browser traffic.
+  - **Basic authentication** simulates users: the auth handler resolves the user's holder ids (user + direct/nested group ids) **async, once per request**, and stamps them onto the principal as claims. `IAuthorizationUserInformation` then only reads claims — never make sync DB queries or sync HTTP calls in user-information implementations.
+  - **Groups can nest**: model the membership navigation on the `RightHolder` base (`Group.Members` is `ICollection<RightHolder>`) and resolve memberships breadth-first with a visited set (cycle protection). Assign right sets to groups; members inherit them transitively.
+  - **`/health` endpoint performs a real validation round trip** (self-POST to the validation endpoint) so Playwright's webServer wait only passes once the whole pipeline (MVC, formatters, EF model) is hot — this avoids flaky first-request failures.
+- **Playwright config**: each sample app's `playwright.config.mts` declares both the backend (`dotnet run ... --urls http://localhost:5099`, wait on `/health`) and the dev server as `webServer` entries. **Kill stale servers before rerunning** — `reuseExistingServer: true` will happily reuse an outdated backend.
+- **Frontend**: simulate users by switching the `Authorization` header (React: rebuild the provider's transport per user; Angular: an HttpInterceptor reads a `UserContext` signal, and the shared `PERMISSION_CACHE` is cleared on user switch so cached results don't leak across identities).
+
+Run with `npx nx e2e react-sample` / `npx nx e2e angular-sample`, or interactively via `npx playwright test --ui` in the sample app directory.
