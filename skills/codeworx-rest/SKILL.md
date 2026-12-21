@@ -1,7 +1,7 @@
 ---
 name: codeworx-rest
 license: MIT
-description: Create or extend ASP.NET Core REST endpoints with Codeworx.Rest. Use this skill to define routes, parameters, and responses on a contract interface and implement the actions in a separate service.
+description: Create, extend, or test Codeworx.Rest endpoints and generated clients. Use for RestRoute contracts, service implementations, ASP.NET Core hosting, proxy generation, serialization, and typed HTTP errors.
 ---
 
 # Create or extend Codeworx.Rest services
@@ -47,13 +47,18 @@ For authorization, import `Codeworx.Rest.Authorization`:
 
 Check the existing solution, module, namespaces, and naming conventions. Identify the service and action, HTTP verb, route, parameter names and types, binding sources, response types, and authorization requirements.
 
+**Preserve compatibility unless a breaking change is explicitly requested.** Check callers, implementations, generated proxies, and existing tests. Keep public signatures, routes, verbs, parameter names and binding sources, DTO fields, media types, status codes, and error payloads stable. Adding a parameter, even an optional `CancellationToken`, changes the interface. If a breaking change is necessary, agree on a migration or versioned endpoint first.
+
 ### Step 2: Find or create the contract project
 
 Reuse the existing contract project and interface when possible. Otherwise, use `{Solution}.{Module}.Contract` and `I{Service}Service` unless the solution follows a different convention. Omit `.{Module}` for solutions without modules. Reference `Codeworx.Rest.Primitives` from the contract project.
 
 ### Step 3: Define the contract
 
-Use `Task` for actions without a result and `Task<T>` for actions that return a value. Give each action one HTTP verb attribute. Match route placeholders to parameter names. The client sends unused simple parameters in the query string unless they are marked `[BodyMember]`.
+Use `Task` for actions without a result and `Task<T>` for actions that return a value. Give each action one HTTP verb attribute. Match route placeholders to parameter names. The client sends remaining simple values in the query string unless marked `[BodyMember]`.
+
+- For POST and PUT, prefer a single request DTO marked `[BodyMember]`. See [Request bodies and serialization](references/serialization.md) for optional bodies, streams, and formatters.
+- For cancellable operations, use at most one `CancellationToken`, conventionally last and without binding attributes. The client passes it to `HttpClient.SendAsync` instead of serializing it. Forward the token received by the service to downstream operations.
 
 For example, `GET /api/sample/1?includeDetails=true` binds `id` from the route and `includeDetails` from the query string. Keep the success and error models in the contract project.
 
@@ -88,7 +93,7 @@ Reference the contract project from the service project. Follow the existing nam
 
 ### Step 5: Implement the contract
 
-Implement the interface with public methods. Keep the parameter names and types consistent with the contract. For a declared error, throw `ServiceException<TPayload>` with the matching payload. The default error filter maps the payload type to the declared status code.
+Implement the interface with public methods. Keep the parameter names and types consistent with the contract. For a declared error, throw `ServiceException<TPayload>` with the matching payload. See [Typed errors](references/error-handling.md) for the server and client behavior.
 
 ```csharp
 using System.Threading.Tasks;
@@ -111,12 +116,16 @@ public class SampleService : ISampleService
 }
 ```
 
-### Step 6: Verify the endpoint
+### Step 6: Connect the host and consumers
 
-Check that the ASP.NET Core host references `Codeworx.Rest.AspNetCore`, calls `AddRestContract()` on the MVC builder (for example, `builder.Services.AddControllers().AddRestContract()`), and maps controllers with `MapControllers()`. The service assembly must be visible to MVC as an application part.
+- **HTTP host:** Check `AddControllers().AddRestContract()` and `MapControllers()`. See [Host configuration](references/host-configuration.md) for discovery, model validation, authorization, and `[IgnoreApi]`.
+- **Consumers:** Use the local implementation for in-process calls or regenerate the HTTP proxy after contract changes. See [Client generation and registration](references/client-generation.md) for the CLI, dependency injection, and service groups.
+
+### Step 7: Verify the endpoint
 
 - [ ] Run `dotnet build` from the solution directory and fix any errors introduced by the change.
-- [ ] Run the relevant tests. For the example, verify that ID `1` returns HTTP 200 with the requested details and ID `2` returns HTTP 404 with a `NotFoundError` payload.
+- [ ] Run the relevant tests. Check both the HTTP response and the generated client's behavior using the [integration testing guide](references/integration-testing.md).
+- [ ] Review contract and generated code changes for unintended differences. Keep existing consumer tests passing.
 - [ ] Keep MVC packages such as `Microsoft.AspNetCore.Mvc.Razor.RuntimeCompilation` out of the contract and service libraries.
 
 ## Common pitfalls
