@@ -9,12 +9,14 @@ Right-based authorization for ASP.NET Core: rights are integer keys grouped into
 
 ## Which packages to install
 
+The current release supports .NET 10 and 11 and EF Core 10 and 11 only.
+
 | Package | When you need it |
 |---|---|
 | `Codeworx.Authorization.AspNetCore` | For plain ASP.NET Core MVC apps — enforces `[AuthorizeOperationPermission]` on controllers via `AddOperationPermissionHandler()`. |
-| `Codeworx.Authorization.AspNetCore.Rest` | Additionally, when using Codeworx.Rest contracts — registers the metadata provider that maps `[OperationPermission]` on contracts/controllers to authorization requirements via `AddOperationPermissionRestSupport()`. |
-| `Codeworx.Authorization.EntityFrameworkCore` | When storing rights/right sets/assignments in your own EF Core `DbContext`. **Package major version matches your EF Core major (8/9/10)** — install the version aligned with the `Microsoft.EntityFrameworkCore` version your app uses. |
-| `Codeworx.Authorization.Service` | Base class `SimpleRightValidationService<TRightHolder>` for the validation service that checks rights against EF Core assignments. |
+| `Codeworx.Authorization.AspNetCore.Rest` | Additionally, when using Codeworx.Rest contracts — `AddOperationPermissionRestSupport()` maps `[OperationPermission]` on contract interfaces and methods to authorization requirements. |
+| `Codeworx.Authorization.EntityFrameworkCore` | When storing rights/right sets/assignments in your own EF Core `DbContext`. Match the package major to your `Microsoft.EntityFrameworkCore` major (10 or 11). |
+| `Codeworx.Authorization.Service` | Base class `SimpleRightValidationService<TRightHolder>` for checking EF Core assignments. Versioned with `Codeworx.Authorization`, not EF Core. |
 | `Codeworx.Authorization` | Core `PermissionValidator` — comes transitively; reference directly when using `IPermissionValidator` outside ASP.NET Core. |
 | `Codeworx.Authorization.Primitives` | Abstractions only — for shared contracts/libraries that shouldn't take the full dependency. |
 | `Codeworx.Authorization.Contract` | The Codeworx.Rest contract `ISimpleRightValidationService` — reference when calling a remote validation service from another service. |
@@ -89,7 +91,7 @@ Provide the current user's identity for validation — typically scoped per requ
 - `RightHolderIds` — all holder ids of the user: their own id **plus** their group ids.
 - `Key` — unique per user/session; it prefixes the cache key.
 - `IsAuthenticated` — unauthenticated requests fail every check.
-- `ValidUntil` — optional; caps how long validation results are cached (e.g. token expiry). Default cache lifetime is 5 minutes.
+- `ValidUntil` — a future timestamp (e.g. token expiry) sets the cache expiration. A missing or past value falls back to 5 minutes.
 
 ### 6. Register services
 
@@ -99,12 +101,17 @@ services.AddAuthorization();
 services.AddDistributedMemoryCache();            // or any real IDistributedCache
 services.AddCodeworxAuthorization();             // IPermissionValidator + SimpleRightValidationProvider
 services.AddOperationPermissionHandler();        // ASP.NET Core enforcement ([AuthorizeOperationPermission])
-services.AddOperationPermissionRestSupport();    // additionally for Codeworx.Rest ([OperationPermission])
 services.AddScoped<IAuthorizationUserInformation, MyUserInformation>();
 
 services.AddDbContext<MyDbContext>(...);
-services.AddScoped<DbContext>(sp => sp.GetRequiredService<MyDbContext>()); // required!
 services.AddScoped<ISimpleRightValidationService, MyRightValidationService>();
+```
+
+For Codeworx.Rest contracts, also enable contract discovery on the MVC builder and register the permission metadata provider:
+
+```csharp
+services.AddControllers().AddRestContract(true);
+services.AddOperationPermissionRestSupport();
 ```
 
 The validation service derives from the package base class:
@@ -112,12 +119,12 @@ The validation service derives from the package base class:
 ```csharp
 public class MyRightValidationService : SimpleRightValidationService<RightHolder>
 {
-    public MyRightValidationService(IAuthorizationUserInformation user, DbContext context)
+    public MyRightValidationService(IAuthorizationUserInformation user, MyDbContext context)
         : base(user, context) { }
 }
 ```
 
-Note: `SimpleRightValidationService<TRightHolder>` injects the **base** `DbContext`, so the base-type registration above is mandatory.
+As in `PlaywrightRightValidationService`, DI resolves the concrete context and the subclass passes it to the base constructor. Only add `services.AddScoped<DbContext>(sp => sp.GetRequiredService<MyDbContext>());` if a constructor resolved by DI requests `DbContext` directly.
 
 ### 7. Protect endpoints
 
@@ -129,7 +136,7 @@ On MVC controllers, use `[AuthorizeOperationPermission]` (an `AuthorizeAttribute
 public IActionResult Write() => Ok();
 ```
 
-On Codeworx.Rest contracts, annotate the interface or methods with `[OperationPermission(SampleRights.Write)]` — the registered `IAttributeMetadataProvider` maps it to the requirement.
+Use `[OperationPermission(SampleRights.Write)]` only on Codeworx.Rest contract interfaces or their methods, not on MVC controller classes. The registered `IAttributeMetadataProvider` maps it to the requirement.
 
 ### 8. Check rights programmatically
 
@@ -144,12 +151,12 @@ For background jobs/automation that must bypass right checks, call `IPermissionV
 
 ## Behavior to be aware of
 
-- **Caching**: results are cached in `IDistributedCache` per user (`{user.Key}_{right}`) for up to `ValidUntil`, otherwise 5 minutes. Changed assignments take effect after cache expiry — use a shared distributed cache (not in-memory) when running multiple instances.
-- **Idempotent registration**: all package defaults are registered with an AddOrReplace pattern, so calling the `Add*` extensions more than once never stacks duplicates, and you can override a default (e.g. your own `IPermissionValidator`) by re-registering the same service/implementation pair.
+- **Caching**: results are cached in `IDistributedCache` per user (`{user.Key}_{right}`) until a future `ValidUntil` or for 5 minutes if it is missing or past. Changed assignments take effect after cache expiry — use a shared distributed cache (not in-memory) when running multiple instances.
+- **Registration**: `AddOrReplace` deduplicates exact service/implementation pairs. Registering a different implementation leaves the original registered. Remove the original explicitly if you need to replace it.
 - **Unauthenticated users** fail every check without hitting providers or the database.
 - **Multiple rights** on one attribute are AND-combined.
 - **Remote validation**: `ISimpleRightValidationService` is a Codeworx.Rest contract (`POST api/authorization/simpleright`). A service owning the rights database can expose it; other services register a generated Rest client as `ISimpleRightValidationService` and reuse `AddCodeworxAuthorization()` unchanged — `SimpleRightValidationProvider` calls whatever is in DI.
-- **EF Core alignment**: always match `Codeworx.Authorization.EntityFrameworkCore` (and `Service`) package major to your EF Core major (8.x package ↔ EF Core 8, etc.).
+- **EF Core alignment**: only `Codeworx.Authorization.EntityFrameworkCore` tracks the EF Core major (10 or 11). `Codeworx.Authorization.Service` follows the core package.
 
 ## Extending with context-specific assignments (e.g. tenants)
 
@@ -182,7 +189,9 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 }
 ```
 
-Add a migration afterwards. Keep the built-in `SimpleRightSetAssignment` for global rights and use the new entity for tenant-scoped ones.
+Add a migration afterwards. Use `SimpleRightSetAssignment` for global rights and the new entity for tenant-scoped ones.
+
+**Keep global checks separate.** `SimpleRightValidationService<RightHolder>` queries `RightSetAssignment<RightHolder>`, which includes tenant assignments without filtering by tenant. When using both types, register your own `ISimpleRightValidationService` instead of the unmodified base service. Start its global query with `db.Set<SimpleRightSetAssignment<RightHolder>>()` so a tenant grant cannot satisfy `HasRightAsync`. Use `HasTenantRightAsync` for tenant checks, including grants with a `null` tenant.
 
 ### 3. Validation pipeline
 
@@ -227,9 +236,9 @@ public interface ITenantRightValidationService
 public class TenantRightValidationService : ITenantRightValidationService
 {
     private readonly IAuthorizationUserInformation _user;
-    private readonly DbContext _db;
+    private readonly MyDbContext _db;
 
-    public TenantRightValidationService(IAuthorizationUserInformation user, DbContext db)
+    public TenantRightValidationService(IAuthorizationUserInformation user, MyDbContext db)
     {
         _user = user;
         _db = db;
@@ -319,7 +328,7 @@ The repository's test project (`test/Codeworx.Authorization.Test` in the source 
 
 # Frontend (TypeScript / React / Angular)
 
-The Nx workspace under `frontend/` in the source repo ships three npm packages (scope `@codeworxos`) that bring the same provider-based validation model to the browser. **User context stays in the backend** — the client only posts validation items to configurable service targets; results are cached client-side.
+The Nx workspace under `frontend/` in the source repo ships three npm packages (scope `@codewx`) that bring the same provider-based validation model to the browser. **User context stays in the backend** — the client only posts validation items to configurable service targets; results are cached client-side.
 
 | Package | Purpose | Versioning |
 |---|---|---|
@@ -335,6 +344,7 @@ Prereleases are published under the `next` dist-tag (`npm i @codewx/authorizatio
 
 ```ts
 import { provideHttpClient } from '@angular/common/http';
+import type { ApplicationConfig } from '@angular/core';
 import { provideCodeworxAuthorization, provideSimpleRightValidation } from '@codewx/authorization-angular';
 
 export const appConfig: ApplicationConfig = {
@@ -371,6 +381,8 @@ import { SimpleRightValidationProvider } from '@codewx/authorization';
 ### Angular
 
 ```ts
+import { Component } from '@angular/core';
+import { RightValidationItem } from '@codewx/authorization';
 import { HasPermissionDirective } from '@codewx/authorization-angular';
 
 @Component({
@@ -388,11 +400,22 @@ export class SampleComponent {
 Imperative checks use the shared helpers with the injected validator:
 
 ```ts
+import { inject, Injectable } from '@angular/core';
 import { hasRight, hasRights, PermissionValidator } from '@codewx/authorization';
 
-private validator = inject(PermissionValidator);
-const canWrite = await hasRight(this.validator, 2);
-const [read, write] = await hasRights(this.validator, 1, 2);
+@Injectable({ providedIn: 'root' })
+export class PermissionChecks {
+  private readonly validator = inject(PermissionValidator);
+
+  async canWrite() {
+    return await hasRight(this.validator, 2);
+  }
+
+  async permissions() {
+    const [read, write] = await hasRights(this.validator, 1, 2);
+    return { read, write };
+  }
+}
 ```
 
 ### React
@@ -419,12 +442,12 @@ export function Toolbar() {
 
 ## Extending with context-specific validation (frontend)
 
-Mirrors the .NET pipeline: one `ValidationItem` subclass + one `ValidationProvider` subclass per context. Example: project-scoped rights against `api/authorization/projectright`.
+Mirrors the .NET pipeline: one `ValidationItem` subclass + one `ValidationProvider` subclass per context. Example: project-scoped rights against `api/authorization/projectright`. Put the item and provider in `project-rights.ts`.
 
 ### 1. ValidationItem — context goes into the cache key
 
 ```ts
-import { ValidationItem } from '@codewx/authorization';
+import { ValidationItem, ValidationProvider, ValidationResponse, fetchTransport, type HttpTransport } from '@codewx/authorization';
 
 export class ProjectRightValidationItem extends ValidationItem {
   public constructor(right: number, public readonly projectId: string) {
@@ -442,8 +465,6 @@ export class ProjectRightValidationItem extends ValidationItem {
 `ValidationProvider` is an abstract class; cache (de)serialization defaults to JSON for plain `ValidationResponse` objects — override only for richer responses. Only `canHandle` and `validate` are required:
 
 ```ts
-import { ValidationProvider, ValidationResponse, fetchTransport, type HttpTransport, type ValidationItem } from '@codewx/authorization';
-
 export class ProjectRightValidationProvider extends ValidationProvider {
   public constructor(
     private readonly serviceUrl = 'api/authorization/projectright',
@@ -469,10 +490,15 @@ export class ProjectRightValidationProvider extends ValidationProvider {
 
 ### 3. Register
 
-Angular — via the `VALIDATION_PROVIDERS` multi token, using `HttpClient` so interceptors apply:
+Angular — add `projectRightProvider` to `appConfig.providers` alongside the simple provider. Use the `VALIDATION_PROVIDERS` multi token and `HttpClient` so interceptors apply:
 
 ```ts
-{
+import { HttpClient } from '@angular/common/http';
+import { VALIDATION_PROVIDERS } from '@codewx/authorization-angular';
+import { firstValueFrom } from 'rxjs';
+import { ProjectRightValidationProvider } from './project-rights';
+
+export const projectRightProvider = {
   provide: VALIDATION_PROVIDERS,
   multi: true,
   useFactory: (http: HttpClient) =>
@@ -481,7 +507,7 @@ Angular — via the `VALIDATION_PROVIDERS` multi token, using `HttpClient` so in
       (url, body) => firstValueFrom(http.post(url, body)),
     ),
   deps: [HttpClient],
-}
+};
 ```
 
 React:
@@ -515,12 +541,30 @@ export function useHasProjectRight(projectId: string, right: number): boolean {
 }
 ```
 
-Usage: `<button *cwHasPermission="new ProjectRightValidationItem(2, projectId)">` in Angular, `useHasProjectRight(projectId, 2)` in React.
+In Angular, construct the item in the component, not in the template. A computed signal keeps it in sync with the project input:
+
+```ts
+import { Component, computed, input } from '@angular/core';
+import { HasPermissionDirective } from '@codewx/authorization-angular';
+import { ProjectRightValidationItem } from './project-rights';
+
+@Component({
+  selector: 'app-project-toolbar',
+  imports: [HasPermissionDirective],
+  template: `<button *cwHasPermission="writeItem()">Write</button>`,
+})
+export class ProjectToolbarComponent {
+  readonly projectId = input.required<string>();
+  readonly writeItem = computed(() => new ProjectRightValidationItem(2, this.projectId()));
+}
+```
+
+In React, use `useHasProjectRight(projectId, 2)`.
 
 ### Notes
 
 - The `PermissionValidator` routes each item to providers via `canHandle` and caches per `getCacheKey()` — include **every** context dimension in the cache key, otherwise results leak across tenants/projects.
-- Cache defaults to `InMemoryPermissionCache`; inject your own `PermissionCache` (sessionStorage, IndexedDB, ...) via `provideCodeworxAuthorization({ cache })` / `<AuthorizationProvider cache={...}>`. Call `cache.clear()` on logout/user switch.
+- Cache defaults to `InMemoryPermissionCache`; inject your own `PermissionCache` (sessionStorage, IndexedDB, ...) via `provideCodeworxAuthorization({ cache })` / `<AuthorizationProvider cache={...}>`. On logout or user switch, run `await cache.clear()` before checking permissions for the next user.
 - The `HttpTransport` abstraction keeps the core framework-free; the Angular helper wires `HttpClient`, everything else defaults to `fetch`.
 
 
